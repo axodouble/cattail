@@ -79,10 +79,12 @@ func serveMain(ctx context.Context, args []string) error {
 	bind := fs.String("bind", "127.0.0.1", "address the forwarded ports listen on; use 0.0.0.0 to share them on the local network")
 	keyPath := fs.String("key", cattail.DefaultKeyPath(), "path to the saved server identity, created on first run")
 	verbose := fs.Bool("verbose", false, "log tailcat and mux internals too")
-	fs.Parse(args)
-
-	if fs.NArg() > 0 {
-		return fmt.Errorf("serve takes no positional arguments, got %q", fs.Arg(0))
+	rest, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("serve takes no positional arguments, got %q", rest[0])
 	}
 	setVerbose(*verbose)
 	return cattail.RunServer(ctx, *keyPath, *bind, log.Printf)
@@ -93,13 +95,15 @@ func connectMain(ctx context.Context, args []string) error {
 	name := fs.String("name", defaultName(), "name this client registers under; must be unique among connected clients")
 	noRetry := fs.Bool("no-retry", false, "exit when the session drops instead of reconnecting")
 	verbose := fs.Bool("verbose", false, "log tailcat and mux internals too")
-	fs.Parse(args)
-
-	if fs.NArg() < 2 {
+	rest, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) < 2 {
 		return fmt.Errorf("connect takes a <tc-addr> and at least one <listen[:target]> mapping")
 	}
 	reg := cattail.Register{Name: *name}
-	for _, spec := range fs.Args()[1:] {
+	for _, spec := range rest[1:] {
 		m, err := parsePortMap(spec)
 		if err != nil {
 			return fmt.Errorf("mapping %q is invalid: %w", spec, err)
@@ -110,7 +114,25 @@ func connectMain(ctx context.Context, args []string) error {
 		return err
 	}
 	setVerbose(*verbose)
-	return cattail.RunClient(ctx, fs.Arg(0), reg, !*noRetry, log.Printf)
+	return cattail.RunClient(ctx, rest[0], reg, !*noRetry, log.Printf)
+}
+
+// parseFlags parses args and returns the positional ones, accepting flags
+// before, after, and between them. The flag package stops at the first
+// positional argument on its own, which would make the usual
+// "connect <tc-addr> --name=x 8080:80" silently read --name as a mapping.
+func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return positional, nil
+		}
+		positional = append(positional, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
 }
 
 // parsePortMap parses "listen:target", or a bare "port" meaning the same port

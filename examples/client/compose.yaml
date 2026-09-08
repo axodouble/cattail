@@ -1,0 +1,38 @@
+# A client and the service it exposes.
+#
+# Put the address the server printed in .env, then bring it up:
+#
+#   cp .env.example .env && $EDITOR .env
+#   docker compose up -d
+#
+# The server then serves this nginx on its own :8080, without nginx being
+# reachable from anywhere else.
+name: cattail-client
+
+services:
+  web:
+    image: nginx:alpine
+    restart: unless-stopped
+    # Deliberately no ports: the point is that the server reaches this, not
+    # that the local host does.
+
+  cattail:
+    image: git.jas.pe/labs/cattail:latest
+    # Building from a checkout instead of pulling:
+    # build: ../..
+    restart: unless-stopped
+    depends_on:
+      - web
+
+    # cattail dials its *own* loopback to reach a target, so sharing web's
+    # network namespace is what makes "80" below mean web's port 80. This is
+    # the one bit of compose wiring the design forces: a plain service on the
+    # same network, reachable only as "web:80", would be invisible to it.
+    network_mode: service:web
+
+    command:
+      - connect
+      - "${CATTAIL_ADDR:?set CATTAIL_ADDR to the address that cattail serve printed}"
+      - --name=web
+      # The server listens on 8080 and proxies to port 80 in this namespace.
+      - "8080:80"

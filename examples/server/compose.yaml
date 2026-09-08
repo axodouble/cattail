@@ -1,0 +1,38 @@
+# The rendezvous server: the side with the fixed address.
+#
+# Run this once, on the machine everyone can reach, then read the address
+# out of the logs and hand it to each client:
+#
+#   docker compose up -d
+#   docker compose logs cattail | grep 'cattail connect'
+#
+# The address is derived from the key in the identity volume, so it survives
+# restarts and re-creates. Lose that volume and every client needs the new
+# address.
+name: cattail-server
+
+services:
+  cattail:
+    image: git.jas.pe/labs/cattail:latest
+    # Building from a checkout instead of pulling:
+    # build: ../..
+    restart: unless-stopped
+
+    # --bind=0.0.0.0 rather than the 127.0.0.1 default: inside a container
+    # the network namespace is already the boundary, and a loopback-only
+    # listener could not be reached through the published ports below.
+    command: ["serve", "--key=/data/server.json", "--bind=0.0.0.0"]
+
+    volumes:
+      - identity:/data
+
+    # Clients pick their own listen ports at runtime, so there is nothing to
+    # derive this list from: publish the ports you intend to let clients
+    # claim, and keep the two in step. A client asking for a port that is not
+    # published still registers and still works — it is just unreachable from
+    # outside this container.
+    ports:
+      - "8080:8080"
+
+volumes:
+  identity:

@@ -3,5 +3,7 @@
 /dist/
 
 # Server identity: it is the private key behind the tailcat address.
-*.json.key
 server.json
+
+# Holds a tailcat address, which embeds a pre-shared key.
+.env

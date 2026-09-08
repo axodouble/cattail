@@ -1,6 +1,9 @@
 package main
 
 import (
+	"flag"
+	"io"
+	"slices"
 	"testing"
 
 	"cattail/internal/cattail"
@@ -29,6 +32,41 @@ func TestParsePortMap(t *testing.T) {
 			}
 			if err == nil && got != tt.want {
 				t.Errorf("parsePortMap(%q) = %+v, want %+v", tt.spec, got, tt.want)
+			}
+		})
+	}
+}
+
+// Flags must work before, after, and between the positional arguments: the
+// address is what people naturally type first, and it is what the server's
+// own hint tells them to type first.
+func TestParseFlagsAcceptsFlagsAnywhere(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantName string
+		wantPos  []string
+	}{
+		{"flags first", []string{"--name=web", "tcADDR", "8080:80"}, "web", []string{"tcADDR", "8080:80"}},
+		{"flags after the address", []string{"tcADDR", "--name=web", "8080:80"}, "web", []string{"tcADDR", "8080:80"}},
+		{"flags last", []string{"tcADDR", "8080:80", "--name=web"}, "web", []string{"tcADDR", "8080:80"}},
+		{"no flags", []string{"tcADDR", "8080:80"}, "dflt", []string{"tcADDR", "8080:80"}},
+		{"several mappings", []string{"tcADDR", "--name=web", "80:80", "443:443"}, "web", []string{"tcADDR", "80:80", "443:443"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("connect", flag.ContinueOnError)
+			fs.SetOutput(io.Discard)
+			name := fs.String("name", "dflt", "")
+			got, err := parseFlags(fs, tt.args)
+			if err != nil {
+				t.Fatalf("parseFlags: %v", err)
+			}
+			if *name != tt.wantName {
+				t.Errorf("--name = %q, want %q", *name, tt.wantName)
+			}
+			if !slices.Equal(got, tt.wantPos) {
+				t.Errorf("positional = %q, want %q", got, tt.wantPos)
 			}
 		})
 	}

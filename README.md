@@ -91,6 +91,36 @@ as a secret. Anyone holding it can make the server bind local ports, so under
 `--bind=0.0.0.0` they can publish their own service on the server's network.
 `tailcat.Server` has an `AllowedClients` allowlist if you later want one.
 
+## Docker
+
+`examples/server/` and `examples/client/` are two compose files, because that
+is how this is actually deployed: the server on the machine everyone can
+reach, the client next to whatever it exposes.
+
+```console
+$ cd examples/server && docker compose up -d
+$ docker compose logs cattail | grep 'cattail connect'
+```
+
+Then, on the other machine:
+
+```console
+$ cd examples/client
+$ cp .env.example .env   # paste the address into it
+$ docker compose up -d
+```
+
+Two things about the server side. Its identity lives in a named volume — the
+address is derived from that key, so losing the volume means handing every
+client a new address. And the ports it publishes have to be listed by hand:
+clients choose their listen ports at runtime, so there is nothing for compose
+to derive the list from.
+
+One thing about the client side. cattail dials its *own* loopback to reach a
+target, so a containerised client must share a network namespace with the
+service it exposes (`network_mode: service:web` in the example). A plain
+sibling service, reachable only as `web:80`, is invisible to it.
+
 ## Layout
 
 ```
@@ -99,6 +129,7 @@ internal/cattail/  protocol.go  framing and the registration types
                    tunnel.go    both halves of the tunnel, over a plain net.Conn
                    server.go    tailcat server wiring and key persistence
                    client.go    tailcat client wiring and the reconnect loop
+examples/          server and client compose files
 ```
 
 `tunnel.go` takes an already-connected `net.Conn`, so the whole tunnel is
