@@ -1,14 +1,14 @@
 # Test every push, and on a v* tag publish the container image and the
 # release binaries.
 #
-# Pushes to main deliberately build without pushing: the point is to
-# find out that main is broken without churning the registry with tags
+# Pushes to master deliberately build without pushing: the point is to
+# find out that master is broken without churning the registry with tags
 # nobody asked for. Releases come from tags only.
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ["v*"]
   pull_request:
 
@@ -87,7 +87,7 @@ jobs:
           cat dist/SHA256SUMS
 
       # Tags first: the release is the deliverable, the artifact below is
-      # a convenience for main and PR builds. Ordered this way so a
+      # a convenience for master and PR builds. Ordered this way so a
       # broken artifact backend cannot cost us a release.
       #
       # The REST API rather than an action, deliberately: it needs only
@@ -206,7 +206,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          # A push needs a tag; a main build never publishes one, so it
+          # A push needs a tag; a master build never publishes one, so it
           # only has to prove the Dockerfile still builds on both arches.
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: ${{ steps.meta.outputs.tags }}
