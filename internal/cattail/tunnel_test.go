@@ -1,6 +1,7 @@
 package cattail
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -113,6 +114,7 @@ func connectTo(t *testing.T, r *Registry, reg Register) <-chan error {
 func connectToWith(t *testing.T, r *Registry, reg Register, dial dialFunc) <-chan error {
 	t.Helper()
 	lg := safeLogf(t)
+	ctx := t.Context()
 	serverConn, clientConn := connPair(t)
 
 	served := make(chan struct{})
@@ -127,7 +129,7 @@ func connectToWith(t *testing.T, r *Registry, reg Register, dial dialFunc) <-cha
 
 	agentErr := make(chan error, 1)
 	go func() {
-		agentErr <- RunAgent(clientConn, reg, dial, lg)
+		agentErr <- RunAgent(ctx, clientConn, reg, dial, lg)
 	}()
 	return agentErr
 }
@@ -399,7 +401,7 @@ func TestTunnelReleasesPortsOnDisconnect(t *testing.T) {
 	served := make(chan struct{})
 	go func() { defer close(served); r.Serve(serverConn) }()
 	agentErr := make(chan error, 1)
-	go func() { agentErr <- RunAgent(clientConn, reg, dialTarget, lg) }()
+	go func() { agentErr <- RunAgent(t.Context(), clientConn, reg, dialTarget, lg) }()
 	dialThrough(t, listen).Close()
 	clientConn.Close()
 	<-served
@@ -473,7 +475,7 @@ func TestAgentRefusesUnofferedPort(t *testing.T) {
 	serverConn, clientConn := connPair(t)
 	agentErr := make(chan error, 1)
 	go func() {
-		agentErr <- RunAgent(clientConn, Register{
+		agentErr <- RunAgent(t.Context(), clientConn, Register{
 			Name:  "laptop",
 			Ports: []PortMap{{Listen: 1111, Target: offered}},
 		}, dialTarget, lg)
@@ -523,6 +525,38 @@ func TestAgentRefusesUnofferedPort(t *testing.T) {
 	}
 	if string(got) != msg {
 		t.Errorf("got %q, want %q", got, msg)
+	}
+}
+
+// TestAgentStopsOnContextCancel is what Ctrl+C depends on: the agent blocks in
+// AcceptStream for the life of the session, so cancellation has to reach the
+// connection underneath it or the process never exits.
+func TestAgentStopsOnContextCancel(t *testing.T) {
+	target := echoServer(t)
+	listen := freePort(t)
+	lg := safeLogf(t)
+	r := NewRegistry("127.0.0.1", lg)
+
+	serverConn, clientConn := connPair(t)
+	served := make(chan struct{})
+	go func() { defer close(served); r.Serve(serverConn) }()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	agentErr := make(chan error, 1)
+	go func() {
+		agentErr <- RunAgent(ctx, clientConn, Register{
+			Name:  "laptop",
+			Ports: []PortMap{{Listen: listen, Target: target}},
+		}, dialTarget, lg)
+	}()
+	dialThrough(t, listen).Close() // the session is fully up
+
+	cancel()
+	select {
+	case <-agentErr:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent is still running 10s after its context was cancelled")
 	}
 }
 

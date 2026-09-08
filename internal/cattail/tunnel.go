@@ -14,6 +14,7 @@
 package cattail
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
@@ -79,9 +80,15 @@ func (w logWriter) Write(p []byte) (int, error) {
 // ---------------------------------------------------------------- client side
 
 // RunAgent registers reg over conn and then serves the streams the server
-// opens, until the session ends. It always returns a non-nil error describing
-// why the session ended.
-func RunAgent(conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
+// opens, until the session ends or ctx is cancelled. It always returns a
+// non-nil error describing why the session ended.
+//
+// It takes ownership of conn for the duration: cancelling ctx closes conn,
+// which is the only thing that unblocks the AcceptStream loop below.
+func RunAgent(ctx context.Context, conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+
 	if err := writeFrame(conn, reg); err != nil {
 		return fmt.Errorf("sending registration: %w", err)
 	}
@@ -112,6 +119,9 @@ func RunAgent(conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
 	for {
 		stream, err := sess.AcceptStream()
 		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("session ended: %w", ctx.Err())
+			}
 			return fmt.Errorf("session ended: %w", err)
 		}
 		go serveStream(stream, targets, dial, logf)
