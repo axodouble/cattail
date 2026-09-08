@@ -14,7 +14,8 @@
 //	cattail connect tcpGFwW... --name=laptop 8080:3000
 //
 // The server then listens on 127.0.0.1:8080 and proxies every connection to
-// the laptop's own localhost:3000.
+// the laptop's own localhost:3000. A mapping may also name a host the client
+// can reach rather than the client itself, as "8080:192.168.1.5:3000".
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"strconv"
@@ -64,10 +66,12 @@ address, clients dial in, and the server reaches ports on the clients.
 
 Usage:
   cattail serve   [--bind=ADDR] [--key=PATH] [--verbose]
-  cattail connect [--name=NAME] [--no-retry] [--verbose] <tc-addr> <listen[:target]> [...]
+  cattail connect [--name=NAME] [--no-retry] [--verbose] <tc-addr> <listen[:host]:target> [...]
 
 A mapping of "8080:3000" makes the server listen on 8080 and proxy to the
-client's own localhost:3000. A bare "8080" uses 8080 on both sides.
+client's own localhost:3000. A bare "8080" uses 8080 on both sides. Naming a
+host in the middle, "8080:192.168.1.5:3000", sends it to that host instead,
+reached from the client. Bracket an IPv6 host: "8080:[::1]:3000".
 
 Run "cattail serve --help" or "cattail connect --help" for the flags.
 `)
@@ -100,7 +104,7 @@ func connectMain(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(rest) < 2 {
-		return fmt.Errorf("connect takes a <tc-addr> and at least one <listen[:target]> mapping")
+		return fmt.Errorf("connect takes a <tc-addr> and at least one <listen[:host]:target> mapping")
 	}
 	reg := cattail.Register{Name: *name}
 	for _, spec := range rest[1:] {
@@ -135,10 +139,12 @@ func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// parsePortMap parses "listen:target", or a bare "port" meaning the same port
-// on both sides.
+// parsePortMap parses "listen:host:target", "listen:target" for a target on
+// the client's own loopback, or a bare "port" meaning the same port on both
+// sides. An IPv6 host has to be bracketed, as "8080:[::1]:3000", so that its
+// own colons stay unambiguous.
 func parsePortMap(spec string) (cattail.PortMap, error) {
-	listenStr, targetStr, hasColon := strings.Cut(spec, ":")
+	listenStr, rest, hasColon := strings.Cut(spec, ":")
 	listen, err := parsePort(listenStr)
 	if err != nil {
 		return cattail.PortMap{}, fmt.Errorf("listen port: %w", err)
@@ -146,11 +152,22 @@ func parsePortMap(spec string) (cattail.PortMap, error) {
 	if !hasColon {
 		return cattail.PortMap{Listen: listen, Target: listen}, nil
 	}
+
+	host, targetStr := "", rest
+	if strings.Contains(rest, ":") {
+		host, targetStr, err = net.SplitHostPort(rest)
+		if err != nil {
+			return cattail.PortMap{}, fmt.Errorf("target %q: %w (bracket an IPv6 address)", rest, err)
+		}
+		if host == "" {
+			return cattail.PortMap{}, fmt.Errorf("empty target host")
+		}
+	}
 	target, err := parsePort(targetStr)
 	if err != nil {
 		return cattail.PortMap{}, fmt.Errorf("target port: %w", err)
 	}
-	return cattail.PortMap{Listen: listen, Target: target}, nil
+	return cattail.PortMap{Listen: listen, Host: host, Target: target}, nil
 }
 
 func parsePort(s string) (uint16, error) {

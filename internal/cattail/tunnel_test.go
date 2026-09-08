@@ -105,6 +105,13 @@ func echoServer(t *testing.T) uint16 {
 // several clients on the *same* registry.
 func connectTo(t *testing.T, r *Registry, reg Register) <-chan error {
 	t.Helper()
+	return connectToWith(t, r, reg, dialTarget)
+}
+
+// connectToWith is connectTo with the client's dialer replaced, for tests
+// about which address the client reaches for.
+func connectToWith(t *testing.T, r *Registry, reg Register, dial dialFunc) <-chan error {
+	t.Helper()
 	lg := safeLogf(t)
 	serverConn, clientConn := connPair(t)
 
@@ -120,7 +127,7 @@ func connectTo(t *testing.T, r *Registry, reg Register) <-chan error {
 
 	agentErr := make(chan error, 1)
 	go func() {
-		agentErr <- RunAgent(clientConn, reg, dialLocalhost, lg)
+		agentErr <- RunAgent(clientConn, reg, dial, lg)
 	}()
 	return agentErr
 }
@@ -249,6 +256,81 @@ func TestTunnelMultiplePorts(t *testing.T) {
 	}
 }
 
+// TestTunnelDialsTheOfferedHost checks the third field of a mapping: a target
+// on some other host the client can reach, rather than on the client itself.
+// The dialer is stubbed because the test machine has no nas.lan, but it is
+// the real one's argument that is asserted on.
+func TestTunnelDialsTheOfferedHost(t *testing.T) {
+	echo := echoServer(t)
+	listen := freePort(t)
+
+	dialed := make(chan string, 1)
+	dial := func(addr string) (net.Conn, error) {
+		select {
+		case dialed <- addr:
+		default:
+		}
+		// Stand in for the route to nas.lan that a real network would have.
+		return net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", echo))
+	}
+	r := NewRegistry("127.0.0.1", safeLogf(t))
+	connectToWith(t, r, Register{
+		Name:  "laptop",
+		Ports: []PortMap{{Listen: listen, Host: "nas.lan", Target: 3000}},
+	}, dial)
+
+	conn := dialThrough(t, listen)
+	const msg = "out to another host on the client's network"
+	io.WriteString(conn, msg)
+	conn.(*net.TCPConn).CloseWrite()
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != msg {
+		t.Errorf("read %q through the tunnel, want %q", got, msg)
+	}
+	select {
+	case addr := <-dialed:
+		if addr != "nas.lan:3000" {
+			t.Errorf("the client dialled %q, want %q", addr, "nas.lan:3000")
+		}
+	default:
+		t.Error("the client never dialled a target")
+	}
+}
+
+// TestTunnelHostlessMappingStaysOnLoopback pins the default: a mapping with no
+// host reaches the client's own machine, not whatever the server might name.
+func TestTunnelHostlessMappingStaysOnLoopback(t *testing.T) {
+	target := echoServer(t)
+	listen := freePort(t)
+
+	dialed := make(chan string, 1)
+	dial := func(addr string) (net.Conn, error) {
+		select {
+		case dialed <- addr:
+		default:
+		}
+		return dialTarget(addr)
+	}
+	r := NewRegistry("127.0.0.1", safeLogf(t))
+	connectToWith(t, r, Register{
+		Name:  "laptop",
+		Ports: []PortMap{{Listen: listen, Target: target}},
+	}, dial)
+	dialThrough(t, listen).Close()
+
+	select {
+	case addr := <-dialed:
+		if want := fmt.Sprintf("127.0.0.1:%d", target); addr != want {
+			t.Errorf("the client dialled %q, want %q", addr, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the client to dial")
+	}
+}
+
 func TestTunnelRejectsDuplicateName(t *testing.T) {
 	target := echoServer(t)
 	first, second := freePort(t), freePort(t)
@@ -317,7 +399,7 @@ func TestTunnelReleasesPortsOnDisconnect(t *testing.T) {
 	served := make(chan struct{})
 	go func() { defer close(served); r.Serve(serverConn) }()
 	agentErr := make(chan error, 1)
-	go func() { agentErr <- RunAgent(clientConn, reg, dialLocalhost, lg) }()
+	go func() { agentErr <- RunAgent(clientConn, reg, dialTarget, lg) }()
 	dialThrough(t, listen).Close()
 	clientConn.Close()
 	<-served
@@ -394,7 +476,7 @@ func TestAgentRefusesUnofferedPort(t *testing.T) {
 		agentErr <- RunAgent(clientConn, Register{
 			Name:  "laptop",
 			Ports: []PortMap{{Listen: 1111, Target: offered}},
-		}, dialLocalhost, lg)
+		}, dialTarget, lg)
 	}()
 
 	// Play the server by hand: accept the registration, then open a stream

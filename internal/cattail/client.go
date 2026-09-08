@@ -87,5 +87,5 @@ func connectOnce(ctx context.Context, addr string, reg Register, logf Logf) erro
 	defer conn.Close()
 
 	logf("connected as %q", reg.Name)
-	return RunAgent(conn, reg, dialLocalhost, logf)
+	return RunAgent(conn, reg, dialTarget, logf)
 }

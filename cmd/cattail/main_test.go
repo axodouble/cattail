@@ -17,6 +17,14 @@ func TestParsePortMap(t *testing.T) {
 	}{
 		{"8080:3000", cattail.PortMap{Listen: 8080, Target: 3000}, false},
 		{"8080", cattail.PortMap{Listen: 8080, Target: 8080}, false},
+		{"8080:192.168.1.5:3000", cattail.PortMap{Listen: 8080, Host: "192.168.1.5", Target: 3000}, false},
+		{"8080:nas.lan:80", cattail.PortMap{Listen: 8080, Host: "nas.lan", Target: 80}, false},
+		{"8080:[fd00::1]:3000", cattail.PortMap{Listen: 8080, Host: "fd00::1", Target: 3000}, false},
+		{"8080:fd00::1:3000", cattail.PortMap{}, true}, // unbracketed IPv6 is ambiguous
+		{"8080::3000", cattail.PortMap{}, true},
+		{"8080:nas.lan:", cattail.PortMap{}, true},
+		{"8080:nas.lan:abc", cattail.PortMap{}, true},
+		{"8080:nas.lan:0", cattail.PortMap{}, true},
 		{"0:3000", cattail.PortMap{}, true},
 		{"8080:0", cattail.PortMap{}, true},
 		{"70000:3000", cattail.PortMap{}, true},

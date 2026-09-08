@@ -51,8 +51,9 @@ func SetVerbose(out Logf) {
 	debugf = out
 }
 
-// dialFunc opens a connection to one of the client's own target ports.
-type dialFunc func(port uint16) (net.Conn, error)
+// dialFunc opens a connection to one of the targets the client offered,
+// addressed on the client's own network.
+type dialFunc func(addr string) (net.Conn, error)
 
 // RejectedError reports that the server refused the registration. It is not
 // worth retrying: the name or a port is taken, or the offer was malformed.
@@ -93,10 +94,10 @@ func RunAgent(conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
 	}
 
 	// Resolve listen -> target locally, so a stream can only ever reach a
-	// port we actually offered.
-	targets := make(map[uint16]uint16, len(reg.Ports))
+	// destination we actually offered.
+	targets := make(map[uint16]PortMap, len(reg.Ports))
 	for _, p := range reg.Ports {
-		targets[p.Listen] = p.Target
+		targets[p.Listen] = p
 	}
 
 	sess, err := yamux.Server(conn, yamuxConfig())
@@ -106,7 +107,7 @@ func RunAgent(conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
 	defer sess.Close()
 
 	for _, p := range reg.Ports {
-		logf("exposing localhost:%d as the server's :%d", p.Target, p.Listen)
+		logf("exposing %s as the server's :%d", p.Dest(), p.Listen)
 	}
 	for {
 		stream, err := sess.AcceptStream()
@@ -117,7 +118,7 @@ func RunAgent(conn net.Conn, reg Register, dial dialFunc, logf Logf) error {
 	}
 }
 
-func serveStream(stream *yamux.Stream, targets map[uint16]uint16, dial dialFunc, logf Logf) {
+func serveStream(stream *yamux.Stream, targets map[uint16]PortMap, dial dialFunc, logf Logf) {
 	listen, err := readPort(stream)
 	if err != nil {
 		stream.Close()
@@ -130,19 +131,19 @@ func serveStream(stream *yamux.Stream, targets map[uint16]uint16, dial dialFunc,
 		stream.Close()
 		return
 	}
-	local, err := dial(target)
+	local, err := dial(target.Dest())
 	if err != nil {
-		logf("dialing localhost:%d: %v", target, err)
+		logf("dialing %s: %v", target.Dest(), err)
 		stream.Close()
 		return
 	}
 	tailcat.ProxyConns(stream, local)
 }
 
-// dialLocalhost is the production dialFunc: it reaches the client's own
-// services over loopback.
-func dialLocalhost(port uint16) (net.Conn, error) {
-	return net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 10*time.Second)
+// dialTarget is the production dialFunc: it reaches a service on the client's
+// own machine, or on another host the client named in its offer.
+func dialTarget(addr string) (net.Conn, error) {
+	return net.DialTimeout("tcp", addr, 10*time.Second)
 }
 
 // ---------------------------------------------------------------- server side
@@ -220,7 +221,7 @@ func (r *Registry) Serve(conn net.Conn) {
 	// Accept only once the mux is up; anything that arrived in the meantime
 	// waits in the listen backlog.
 	for port, ln := range listeners {
-		r.logf("%s: listening on %s -> its localhost:%d", reg.Name, ln.Addr(), reg.target(port))
+		r.logf("%s: listening on %s -> its %s", reg.Name, ln.Addr(), reg.dest(port))
 		go r.acceptLoop(ln, port, sess, reg.Name)
 	}
 
@@ -228,13 +229,16 @@ func (r *Registry) Serve(conn net.Conn) {
 	r.logf("%s: disconnected", reg.Name)
 }
 
-func (reg *Register) target(listen uint16) uint16 {
+// dest describes, for the log, where the client sends a connection that
+// arrives on the given listen port. The server only ever prints it: the
+// address is resolved and dialled on the client's side.
+func (reg *Register) dest(listen uint16) string {
 	for _, p := range reg.Ports {
 		if p.Listen == listen {
-			return p.Target
+			return p.Dest()
 		}
 	}
-	return 0
+	return "?"
 }
 
 func (r *Registry) reject(conn net.Conn, reason string) {

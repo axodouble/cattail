@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
+	"strings"
 )
 
 // ControlPort is the TCP port on the cattail server that clients dial. It is
@@ -16,14 +19,31 @@ const ControlPort = 4242
 const maxFrame = 64 << 10
 
 // PortMap is one exposed port. The server listens on Listen and proxies each
-// connection to Target on the client's own machine.
+// connection to Target, dialled from the client's side of the tunnel. Host
+// names the machine the client dials: empty means its own loopback, which is
+// the common case, and anything else is some other host the client can reach.
 type PortMap struct {
 	Listen uint16 `json:"listen"`
+	Host   string `json:"host,omitempty"`
 	Target uint16 `json:"target"`
 }
 
+// Dest is the address the client dials for this mapping, resolved on the
+// client's own network. Only the client ever uses it; the server just logs it.
+func (p PortMap) Dest() string {
+	host := p.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(p.Target)))
+}
+
+// String renders the mapping the way it would be typed on the command line.
 func (p PortMap) String() string {
-	return fmt.Sprintf("%d:%d", p.Listen, p.Target)
+	if p.Host == "" {
+		return fmt.Sprintf("%d:%d", p.Listen, p.Target)
+	}
+	return fmt.Sprintf("%d:%s", p.Listen, p.Dest())
 }
 
 // Register is the first frame a client sends after connecting.
@@ -52,10 +72,43 @@ func (r *Register) Validate() error {
 		if p.Target == 0 {
 			return fmt.Errorf("target port may not be 0")
 		}
+		if err := validateHost(p.Host); err != nil {
+			return err
+		}
 		if seen[p.Listen] {
 			return fmt.Errorf("listen port %d is offered twice", p.Listen)
 		}
 		seen[p.Listen] = true
+	}
+	return nil
+}
+
+// validateHost checks that a target host is an IP address or a plausible DNS
+// name. The client is the only side that ever dials it, so this is not a
+// security boundary; it keeps a malformed offer from being accepted and then
+// puzzled over in the log.
+func validateHost(h string) error {
+	if h == "" {
+		return nil // the client's own loopback
+	}
+	if len(h) > 255 {
+		return fmt.Errorf("target host is longer than 255 bytes")
+	}
+	if net.ParseIP(h) != nil {
+		return nil
+	}
+	bad := fmt.Errorf("target host %q is neither an IP address nor a host name", h)
+	for _, label := range strings.Split(strings.TrimSuffix(h, "."), ".") {
+		if label == "" || len(label) > 63 {
+			return bad
+		}
+		for _, c := range label {
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '_':
+			default:
+				return bad
+			}
+		}
 	}
 	return nil
 }

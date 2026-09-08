@@ -24,15 +24,12 @@ services:
     depends_on:
       - web
 
-    # cattail dials its *own* loopback to reach a target, so sharing web's
-    # network namespace is what makes "80" below mean web's port 80. This is
-    # the one bit of compose wiring the design forces: a plain service on the
-    # same network, reachable only as "web:80", would be invisible to it.
-    network_mode: service:web
-
     command:
       - connect
       - "${CATTAIL_ADDR:?set CATTAIL_ADDR to the address that cattail serve printed}"
       - --name=web
-      # The server listens on 8080 and proxies to port 80 in this namespace.
-      - "8080:80"
+      # The server listens on 8080 and proxies to web:80, dialled from this
+      # container. A two-field "8080:80" would mean cattail's own loopback
+      # instead, which is what you want when the service really is local --
+      # then add "network_mode: service:web" and drop the host.
+      - "8080:web:80"

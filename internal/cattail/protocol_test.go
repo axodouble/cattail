@@ -110,6 +110,29 @@ func TestPortHeaderIsBigEndian(t *testing.T) {
 	}
 }
 
+func TestPortMapDestAndString(t *testing.T) {
+	tests := []struct {
+		p        PortMap
+		wantDest string
+		wantStr  string
+	}{
+		{PortMap{Listen: 8080, Target: 3000}, "127.0.0.1:3000", "8080:3000"},
+		{PortMap{Listen: 8080, Host: "192.168.1.5", Target: 3000}, "192.168.1.5:3000", "8080:192.168.1.5:3000"},
+		{PortMap{Listen: 8080, Host: "nas.lan", Target: 80}, "nas.lan:80", "8080:nas.lan:80"},
+		{PortMap{Listen: 8080, Host: "::1", Target: 3000}, "[::1]:3000", "8080:[::1]:3000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.wantStr, func(t *testing.T) {
+			if got := tt.p.Dest(); got != tt.wantDest {
+				t.Errorf("Dest() = %q, want %q", got, tt.wantDest)
+			}
+			if got := tt.p.String(); got != tt.wantStr {
+				t.Errorf("String() = %q, want %q", got, tt.wantStr)
+			}
+		})
+	}
+}
+
 func TestRegisterValidate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -124,6 +147,15 @@ func TestRegisterValidate(t *testing.T) {
 		{"zero target", Register{Name: "a", Ports: []PortMap{{Listen: 1, Target: 0}}}, true},
 		{"duplicate listen", Register{Name: "a", Ports: []PortMap{{Listen: 1, Target: 2}, {Listen: 1, Target: 3}}}, true},
 		{"duplicate target is fine", Register{Name: "a", Ports: []PortMap{{Listen: 1, Target: 9}, {Listen: 2, Target: 9}}}, false},
+		{"ipv4 host", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "192.168.1.5", Target: 2}}}, false},
+		{"ipv6 host", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "fd00::1", Target: 2}}}, false},
+		{"dns host", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas.lan.", Target: 2}}}, false},
+		{"same host twice is fine", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas", Target: 2}, {Listen: 2, Host: "nas", Target: 3}}}, false},
+		{"host with a slash", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas/../etc", Target: 2}}}, true},
+		{"host with a space", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas lan", Target: 2}}}, true},
+		{"host with a port in it", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas:80", Target: 2}}}, true},
+		{"empty host label", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: "nas..lan", Target: 2}}}, true},
+		{"long host", Register{Name: "a", Ports: []PortMap{{Listen: 1, Host: strings.Repeat("x", 256), Target: 2}}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
