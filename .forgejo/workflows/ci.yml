@@ -1,0 +1,216 @@
+# Test every push, and on a v* tag publish the container image and the
+# release binaries.
+#
+# Pushes to main deliberately build without pushing: the point is to
+# find out that main is broken without churning the registry with tags
+# nobody asked for. Releases come from tags only.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+env:
+  # The Forgejo container registry lives on the same host as the code,
+  # so github.repository is already the whole image path.
+  IMAGE: git.jas.pe/${{ github.repository }}
+
+jobs:
+  test:
+    # Match this to a label your Forgejo runner actually registered.
+    # `forgejo-runner register` offers ubuntu-latest by default; some
+    # instances use `docker` instead.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+
+      - uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "these files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      # -race because the Registry's name and port maps are read and
+      # written from every client session's goroutines at once; a data
+      # race there hands two clients the same port, not just a flake.
+      - name: go test
+        run: go test -race ./...
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+
+      - uses: https://github.com/actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # cattail is a client people install on a laptop as often as a
+      # server they deploy, so macOS and Windows are built alongside
+      # Linux. CGO is already off, so every one of these cross-compiles
+      # from the same runner.
+      - name: build
+        run: |
+          set -eu
+          mkdir -p dist
+          for target in \
+            linux/amd64 linux/arm64 \
+            darwin/amd64 darwin/arm64 \
+            windows/amd64 windows/arm64
+          do
+            os=${target%/*}
+            arch=${target#*/}
+            out="dist/cattail_${os}_${arch}"
+            if [ "$os" = windows ]; then out="$out.exe"; fi
+            echo "building $out"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags="-s -w" -o "$out" ./cmd/cattail
+          done
+          # Relative names, so `sha256sum -c` works from the directory
+          # someone downloaded into.
+          (cd dist && sha256sum cattail_* > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      # Tags first: the release is the deliverable, the artifact below is
+      # a convenience for main and PR builds. Ordered this way so a
+      # broken artifact backend cannot cost us a release.
+      #
+      # The REST API rather than an action, deliberately: it needs only
+      # curl, and it talks to /api/v1, which is the best-established
+      # surface on the instance. github.token is minted per run by
+      # Forgejo and already carries write access to this repo, so there
+      # is no secret to configure.
+      - name: publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          command -v jq >/dev/null || { apt-get update -qq && apt-get install -y -qq jq; }
+          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+          auth="Authorization: token $TOKEN"
+
+          # Create the release, or reuse the one the tag already has —
+          # a re-run of a failed job must not fail on the create.
+          id=$(curl -sS -X POST "$api/releases" -H "$auth" \
+                 -H 'Content-Type: application/json' \
+                 -d "$(jq -n --arg t "$TAG" \
+                       '{tag_name:$t, name:$t, draft:false, prerelease:false}')" \
+               | jq -r '.id // empty')
+          if [ -z "$id" ]; then
+            id=$(curl -sS "$api/releases/tags/$TAG" -H "$auth" | jq -r '.id // empty')
+          fi
+          [ -n "$id" ] || { echo "could not create or find a release for $TAG"; exit 1; }
+
+          for f in dist/*; do
+            name=$(basename "$f")
+            echo "uploading $name"
+            curl -sSf -X POST "$api/releases/$id/assets?name=$name" \
+              -H "$auth" -F "attachment=@$f" >/dev/null
+          done
+
+      # Forgejo's own fork, not actions/upload-artifact. Upstream v4
+      # refuses to run against a GitHub Enterprise-style host, which is
+      # what a Forgejo instance presents itself as; the fork is the
+      # patch for exactly that. Forgejo 16 serves the v4 artifact
+      # backend, so v3 is not the thing to reach for.
+      #
+      # If this fails with "Unexpected token '<'", it was handed an HTML
+      # page where it wanted JSON, and whatever sits in front of the
+      # instance is the suspect. The v4 client builds its URL from
+      # ACTIONS_RESULTS_URL, which is the instance ROOT, so these calls
+      # land on /twirp/github.actions.results.api.v1.ArtifactService/...
+      # — not under /api/ at all. A path allowlist needs ^/twirp/
+      # alongside its ^/api/actions rule.
+      - uses: https://code.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: cattail-binaries
+          path: dist/
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@v4
+
+      # No QEMU step: the Dockerfile pins its build stage to
+      # BUILDPLATFORM and cross-compiles with GOOS/GOARCH, so both
+      # architectures build natively on this runner.
+      - uses: https://github.com/docker/setup-buildx-action@v3
+
+      # NOT github.token. Forgejo's automatic Actions token cannot write
+      # packages — that is deliberate, not a bug: it exists to read the
+      # repository, and pushing gets 401 "reqPackageAccess". Forgejo
+      # also ignores GitHub's `permissions:` key, so there is nothing to
+      # widen from inside this file. Pushing needs a token made by hand:
+      #
+      #   Settings -> Applications -> Access Tokens, scope write:package,
+      #   saved as the repository secret REGISTRY_TOKEN.
+      #
+      # Set REGISTRY_USER as well only if that token belongs to a bot
+      # account rather than to the repository owner.
+      - name: check the registry credentials exist
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          if [ -z "${TOKEN:-}" ]; then
+            echo "::error::REGISTRY_TOKEN is not set. Create an access token with the write:package scope and add it as a repository secret — the automatic Actions token cannot push packages."
+            exit 1
+          fi
+
+      - name: log in to the registry
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: https://github.com/docker/login-action@v3
+        with:
+          registry: git.jas.pe
+          username: ${{ secrets.REGISTRY_USER || github.repository_owner }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: work out the image tags
+        id: meta
+        run: |
+          set -eu
+          # buildx wants a tag even when it is not pushing, and a pull
+          # request's ref_name is "5/merge", which is not a legal docker
+          # tag. Non-tag builds get a fixed throwaway name; they never
+          # push, so the name goes nowhere.
+          {
+            echo 'tags<<TAGS_EOF'
+            if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+              echo "$IMAGE:$GITHUB_REF_NAME"
+              echo "$IMAGE:latest"
+            else
+              echo "$IMAGE:ci"
+            fi
+            echo 'TAGS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: https://github.com/docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          # A push needs a tag; a main build never publishes one, so it
+          # only has to prove the Dockerfile still builds on both arches.
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          # Forgejo's registry wants a plain multi-arch manifest; the
+          # provenance attestation buildx adds by default shows up as a
+          # bogus "unknown/unknown" platform entry in the package view.
+          provenance: false

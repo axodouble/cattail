@@ -1,0 +1,160 @@
+// Command cattail is a reverse tunnel over tailcat.
+//
+// Where tailcat's own serve/forward pair puts the fixed address on the side
+// that owns the ports, cattail inverts it: the server holds the fixed address
+// and owns no ports, and each client dials in and offers ports from its own
+// machine for the server to reach.
+//
+//	# once, on the machine everyone connects to
+//	cattail serve
+//	# 🐈 cattail server listening, clients connect with:
+//	#     cattail connect tcpGFwW... --name=<name> <listen:target>
+//
+//	# on each machine with something to expose
+//	cattail connect tcpGFwW... --name=laptop 8080:3000
+//
+// The server then listens on 127.0.0.1:8080 and proxies every connection to
+// the laptop's own localhost:3000.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"cattail/internal/cattail"
+)
+
+func main() {
+	log.SetFlags(0)
+	log.SetPrefix("cattail: ")
+
+	if len(os.Args) < 2 {
+		usage()
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		err = serveMain(ctx, os.Args[2:])
+	case "connect":
+		err = connectMain(ctx, os.Args[2:])
+	case "-h", "--help", "help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "cattail: unknown subcommand %q\n\n", os.Args[1])
+		usage()
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `cattail runs a reverse tunnel over tailcat: the server holds a fixed
+address, clients dial in, and the server reaches ports on the clients.
+
+Usage:
+  cattail serve   [--bind=ADDR] [--key=PATH] [--verbose]
+  cattail connect [--name=NAME] [--no-retry] [--verbose] <tc-addr> <listen[:target]> [...]
+
+A mapping of "8080:3000" makes the server listen on 8080 and proxy to the
+client's own localhost:3000. A bare "8080" uses 8080 on both sides.
+
+Run "cattail serve --help" or "cattail connect --help" for the flags.
+`)
+	os.Exit(2)
+}
+
+func serveMain(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("cattail serve", flag.ExitOnError)
+	bind := fs.String("bind", "127.0.0.1", "address the forwarded ports listen on; use 0.0.0.0 to share them on the local network")
+	keyPath := fs.String("key", cattail.DefaultKeyPath(), "path to the saved server identity, created on first run")
+	verbose := fs.Bool("verbose", false, "log tailcat and mux internals too")
+	fs.Parse(args)
+
+	if fs.NArg() > 0 {
+		return fmt.Errorf("serve takes no positional arguments, got %q", fs.Arg(0))
+	}
+	setVerbose(*verbose)
+	return cattail.RunServer(ctx, *keyPath, *bind, log.Printf)
+}
+
+func connectMain(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("cattail connect", flag.ExitOnError)
+	name := fs.String("name", defaultName(), "name this client registers under; must be unique among connected clients")
+	noRetry := fs.Bool("no-retry", false, "exit when the session drops instead of reconnecting")
+	verbose := fs.Bool("verbose", false, "log tailcat and mux internals too")
+	fs.Parse(args)
+
+	if fs.NArg() < 2 {
+		return fmt.Errorf("connect takes a <tc-addr> and at least one <listen[:target]> mapping")
+	}
+	reg := cattail.Register{Name: *name}
+	for _, spec := range fs.Args()[1:] {
+		m, err := parsePortMap(spec)
+		if err != nil {
+			return fmt.Errorf("mapping %q is invalid: %w", spec, err)
+		}
+		reg.Ports = append(reg.Ports, m)
+	}
+	if err := reg.Validate(); err != nil {
+		return err
+	}
+	setVerbose(*verbose)
+	return cattail.RunClient(ctx, fs.Arg(0), reg, !*noRetry, log.Printf)
+}
+
+// parsePortMap parses "listen:target", or a bare "port" meaning the same port
+// on both sides.
+func parsePortMap(spec string) (cattail.PortMap, error) {
+	listenStr, targetStr, hasColon := strings.Cut(spec, ":")
+	listen, err := parsePort(listenStr)
+	if err != nil {
+		return cattail.PortMap{}, fmt.Errorf("listen port: %w", err)
+	}
+	if !hasColon {
+		return cattail.PortMap{Listen: listen, Target: listen}, nil
+	}
+	target, err := parsePort(targetStr)
+	if err != nil {
+		return cattail.PortMap{}, fmt.Errorf("target port: %w", err)
+	}
+	return cattail.PortMap{Listen: listen, Target: target}, nil
+}
+
+func parsePort(s string) (uint16, error) {
+	p, err := strconv.ParseUint(s, 10, 16)
+	if err != nil || p == 0 {
+		return 0, fmt.Errorf("invalid port %q", s)
+	}
+	return uint16(p), nil
+}
+
+// defaultName names the client after its hostname, which is usually what you
+// would have typed anyway.
+func defaultName() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "client"
+	}
+	return h
+}
+
+// setVerbose routes tailcat's and yamux's internals to the log, or discards
+// them. cattail's own lines are printed either way.
+func setVerbose(verbose bool) {
+	if verbose {
+		cattail.SetVerbose(log.Printf)
+	} else {
+		cattail.SetVerbose(nil)
+	}
+}
