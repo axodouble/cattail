@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"cattail/internal/cattail"
+	"git.jas.pe/labs/cattail/internal/cattail"
 )
 
 func TestParsePortMap(t *testing.T) {

@@ -30,7 +30,7 @@ import (
 	"strings"
 	"syscall"
 
-	"cattail/internal/cattail"
+	"git.jas.pe/labs/cattail/internal/cattail"
 )
 
 func main() {
