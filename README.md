@@ -147,8 +147,8 @@ share the service's namespace with `network_mode: service:web` and write
 ## Layout
 
 ```
-cmd/git.jas.pe/labs/cattail/       the CLI
-internal/git.jas.pe/labs/cattail/  protocol.go  framing and the registration types
+cmd/cattail/labs/cattail/       the CLI
+internal/cattail/labs/cattail/  protocol.go  framing and the registration types
                    tunnel.go    both halves of the tunnel, over a plain net.Conn
                    server.go    tailcat server wiring and key persistence
                    client.go    tailcat client wiring and the reconnect loop
