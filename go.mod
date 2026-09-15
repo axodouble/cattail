@@ -1,4 +1,4 @@
-module cattail
+module git.jas.pe/labs/cattail
 
 go 1.27.1
 
